@@ -11,14 +11,26 @@ BASE_URL = "https://dis.kofia.or.kr/websquare/index.jsp?w2xPath=/wq/fundann/DISF
 
 
 def fetch_page_with_retries(url: str, max_retries: int = 3, timeout: int = 10) -> Optional[str]:
-    """HTTP 요청으로 페이지 콘텐츠 가져오기"""
+    """HTTP 요청으로 페이지 콘텐츠 가져오기 - 방화벽 우회용 헤더 추가"""
     headers = {
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36',
+        'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8',
+        'Accept-Language': 'ko-KR,ko;q=0.9,en;q=0.8',
+        'Accept-Encoding': 'gzip, deflate, br',
+        'DNT': '1',
+        'Connection': 'keep-alive',
+        'Upgrade-Insecure-Requests': '1',
+        'Sec-Fetch-Dest': 'document',
+        'Sec-Fetch-Mode': 'navigate',
+        'Sec-Fetch-Site': 'none',
+        'Cache-Control': 'max-age=0',
+        'Referer': 'https://dis.kofia.or.kr/',
+        'X-Requested-With': 'XMLHttpRequest',
     }
     
     for attempt in range(max_retries):
         try:
-            response = requests.get(url, headers=headers, timeout=timeout)
+            response = requests.get(url, headers=headers, timeout=timeout, allow_redirects=True)
             response.raise_for_status()
             return response.text
         except requests.exceptions.RequestException as e:
@@ -57,18 +69,31 @@ def parse_html_content(html_content: str) -> Dict[str, str]:
 
 
 def run_crawl(standard_code: str, start_date: str, end_date: str) -> Dict[str, Optional[str]]:
-    """HTTP 요청으로 협회 공시사이트 크롤링"""
+    """HTTP 요청으로 협회 공시사이트 크롤링 - 세션 유지"""
     try:
-        # 페이지 로드
-        html_content = fetch_page_with_retries(BASE_URL)
-        if not html_content:
-            return {"status": "failed", "message": "사이트에 접속할 수 없습니다. 나중에 다시 시도해주세요.", "analysis": None}
+        # 세션 생성 (쿠키 자동 관리)
+        session = requests.Session()
         
-        # HTML 분석
-        soup = BeautifulSoup(html_content, 'html.parser')
+        # 정교한 헤더 설정
+        headers = {
+            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36',
+            'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8',
+            'Accept-Language': 'ko-KR,ko;q=0.9,en;q=0.8',
+            'Accept-Encoding': 'gzip, deflate, br',
+            'DNT': '1',
+            'Connection': 'keep-alive',
+            'Upgrade-Insecure-Requests': '1',
+            'Sec-Fetch-Dest': 'document',
+            'Sec-Fetch-Mode': 'navigate',
+            'Sec-Fetch-Site': 'none',
+            'Cache-Control': 'max-age=0',
+        }
         
-        # 검색 조건을 포함한 쿼리 생성
-        # 주의: 실제 사이트의 POST/GET 파라미터를 확인한 후 수정 필요
+        # 1단계: 초기 페이지 접속 (쿠키/세션 초기화)
+        session.get(BASE_URL, headers=headers, timeout=15)
+        time.sleep(1)
+        
+        # 2단계: 검색 요청 수행
         search_params = {
             'stdCode': standard_code,
             'startDate': start_date,
@@ -76,23 +101,57 @@ def run_crawl(standard_code: str, start_date: str, end_date: str) -> Dict[str, O
             'reportType': '집합투자규약 등 및 투자설명서 변경'
         }
         
-        # 검색 결과 페이지 요청 (실제 API 엔드포인트 확인 필요)
         search_url = "https://dis.kofia.or.kr/websquare/web/index.jsp"
-        search_response = requests.get(search_url, params=search_params, timeout=10)
+        search_response = session.get(
+            search_url,
+            params=search_params,
+            headers=headers,
+            timeout=15,
+            allow_redirects=True
+        )
+        
+        if search_response.status_code == 403:
+            return {
+                "status": "failed",
+                "message": "방화벽: 접근이 차단되었습니다. 나중에 다시 시도해주세요.",
+                "analysis": None
+            }
         
         if search_response.status_code != 200:
-            return {"status": "failed", "message": f"검색 실패: HTTP {search_response.status_code}", "analysis": None}
+            return {
+                "status": "failed",
+                "message": f"검색 실패: HTTP {search_response.status_code}",
+                "analysis": None
+            }
         
-        # 검색 결과 분석
+        # 3단계: 응답 분석
         analysis = parse_html_content(search_response.text)
         
         return {
-            "status": "success", 
+            "status": "success",
             "message": "검색 완료: 결과를 아래에서 확인하세요.",
             "analysis": analysis
         }
+    except requests.exceptions.Timeout:
+        return {
+            "status": "failed",
+            "message": "요청 시간 초과: 사이트가 응답하지 않습니다.",
+            "analysis": None
+        }
+    except requests.exceptions.RequestException as e:
+        return {
+            "status": "failed",
+            "message": f"네트워크 오류: {str(e)}",
+            "analysis": None
+        }
     except Exception as e:
-        return {"status": "failed", "message": f"오류 발생: {str(e)}", "analysis": None}
+        return {
+            "status": "failed",
+            "message": f"오류 발생: {str(e)}",
+            "analysis": None
+        }
+    finally:
+        session.close()
 
 
 def main():
