@@ -2,6 +2,12 @@
 
 이 프로젝트는 Streamlit을 이용해 KOFIA 협회 공시사이트에서 표준코드와 조회기간을 입력받아 보고서를 자동 수집하는 에이전트입니다.
 
+## 변경사항 (v1.1)
+
+- **Selenium → HTTP 요청 기반으로 변경**: Streamlit Cloud 배포 호환성 개선
+- 더 가벼운 의존성으로 빠른 배포 가능
+- BeautifulSoup을 이용한 HTML 파싱
+
 ## 사용 방법
 
 1. Python 환경을 준비합니다.

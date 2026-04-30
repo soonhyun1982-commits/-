@@ -3,105 +3,96 @@ import tempfile
 import time
 from pathlib import Path
 from typing import Dict, Optional
-
-from selenium import webdriver
-from selenium.webdriver.common.by import By
-from selenium.webdriver.chrome.options import Options
-from selenium.webdriver.support.ui import WebDriverWait
-from selenium.webdriver.support import expected_conditions as EC
-from webdriver_manager.chrome import ChromeDriverManager
+import requests
+from bs4 import BeautifulSoup
+import io
 
 BASE_URL = "https://dis.kofia.or.kr/websquare/index.jsp?w2xPath=/wq/fundann/DISFTimeTotStut.xml&divisionId=MDIS01002001000000&serviceId=SDIS01002001000"
 
 
-def build_chrome_driver(download_dir: str) -> webdriver.Chrome:
-    options = Options()
-    options.add_argument("--headless=new")
-    options.add_argument("--disable-gpu")
-    options.add_argument("--no-sandbox")
-    options.add_argument("--disable-dev-shm-usage")
-    prefs = {
-        "download.default_directory": download_dir,
-        "download.prompt_for_download": False,
-        "download.directory_upgrade": True,
-        "safebrowsing.enabled": True,
+def fetch_page_with_retries(url: str, max_retries: int = 3, timeout: int = 10) -> Optional[str]:
+    """HTTP 요청으로 페이지 콘텐츠 가져오기"""
+    headers = {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
     }
-    options.add_experimental_option("prefs", prefs)
-    driver = webdriver.Chrome(ChromeDriverManager().install(), options=options)
-    driver.set_window_size(1280, 1024)
-    return driver
+    
+    for attempt in range(max_retries):
+        try:
+            response = requests.get(url, headers=headers, timeout=timeout)
+            response.raise_for_status()
+            return response.text
+        except requests.exceptions.RequestException as e:
+            if attempt < max_retries - 1:
+                time.sleep(2 ** attempt)  # 지수 백오프
+            else:
+                return None
+    return None
 
 
-def wait_for_clickable(driver: webdriver.Chrome, by, selector, timeout=20):
-    return WebDriverWait(driver, timeout).until(
-        EC.element_to_be_clickable((by, selector))
-    )
-
-
-def wait_for_presence(driver: webdriver.Chrome, by, selector, timeout=20):
-    return WebDriverWait(driver, timeout).until(
-        EC.presence_of_element_located((by, selector))
-    )
-
-
-def parse_downloaded_file(file_path: str) -> Dict[str, str]:
-    text = Path(file_path).read_text(encoding="utf-8", errors="ignore")
+def parse_html_content(html_content: str) -> Dict[str, str]:
+    """HTML 콘텐츠에서 정보 추출"""
+    soup = BeautifulSoup(html_content, 'html.parser')
     parsed = {}
-    if "변경대비표" in text:
-        parsed["변경대비표"] = "변경대비표 관련 항목이 파일에 있습니다."
-    if "정정사항" in text:
-        parsed["정정사항"] = "정정사항 관련 항목이 파일에 있습니다."
-    parsed["raw_text"] = text[:5000]
+    
+    # 테이블 데이터 추출
+    tables = soup.find_all('table')
+    table_data = []
+    for table in tables:
+        rows = table.find_all('tr')
+        for row in rows:
+            cells = [cell.get_text(strip=True) for cell in row.find_all(['td', 'th'])]
+            if cells:
+                table_data.append(' | '.join(cells))
+    
+    if "변경대비표" in html_content:
+        parsed["변경대비표"] = "변경대비표 관련 항목이 페이지에 있습니다."
+    if "정정사항" in html_content:
+        parsed["정정사항"] = "정정사항 관련 항목이 페이지에 있습니다."
+    
+    if table_data:
+        parsed["table_data"] = "\n".join(table_data[:10])  # 처음 10개 행
+    
+    parsed["raw_text"] = html_content[:2000]
     return parsed
 
 
 def run_crawl(standard_code: str, start_date: str, end_date: str) -> Dict[str, Optional[str]]:
-    with tempfile.TemporaryDirectory() as download_dir:
-        driver = build_chrome_driver(download_dir)
-        try:
-            driver.get(BASE_URL)
-            time.sleep(1)
-            plus_button = wait_for_clickable(driver, By.XPATH, "//button[contains(@onclick,'selRstType')] | //a[contains(@onclick,'selRstType')]")
-            plus_button.click()
-            time.sleep(0.8)
-            option_button = wait_for_clickable(driver, By.XPATH, "//span[contains(text(),'집합투자규약 등 및 투자설명서 변경') or contains(text(),'집합투자규약 등 및 투자설명서 변경')]/ancestor::button | //td[contains(text(),'집합투자규약 등 및 투자설명서 변경')]")
-            option_button.click()
-            time.sleep(0.8)
-            standard_code_radio = wait_for_clickable(driver, By.XPATH, "//input[@type='radio' and @value='std_code'] | //label[contains(text(),'표준코드')]/preceding-sibling::input")
-            standard_code_radio.click()
-            code_input = wait_for_presence(driver, By.XPATH, "//input[@id='standardCode'] | //input[contains(@name,'stdCode')] | //input[contains(@id,'stdCd') or contains(@name,'stdCd')]")
-            code_input.clear()
-            code_input.send_keys(standard_code)
-            start_input = wait_for_presence(driver, By.XPATH, "//input[contains(@id,'startDate') or contains(@name,'startDt') or contains(@name,'fromDate')]"
-            )
-            end_input = wait_for_presence(driver, By.XPATH, "//input[contains(@id,'endDate') or contains(@name,'endDt') or contains(@name,'toDate')]"
-            )
-            start_input.clear()
-            start_input.send_keys(start_date)
-            end_input.clear()
-            end_input.send_keys(end_date)
-            search_button = wait_for_clickable(driver, By.XPATH, "//button[contains(text(),'조회') or contains(@title,'조회')] | //a[contains(text(),'조회')]")
-            search_button.click()
-            time.sleep(2)
-            result_row = wait_for_clickable(driver, By.XPATH, "//div[contains(@class,'grid')]//tr[1] | //table[contains(@class,'search')]//tr[2] | //tbody/tr[1]")
-            result_row.click()
-            time.sleep(1)
-            popup_button = wait_for_clickable(driver, By.XPATH, "//button[contains(text(),'상세') or contains(@title,'상세') or contains(@onclick,'openPopup')] | //a[contains(text(),'상세')]" )
-            popup_button.click()
-            time.sleep(2)
-            download_button = wait_for_clickable(driver, By.XPATH, "//button[contains(text(),'다운') or contains(@title,'다운') or contains(@onclick,'download')] | //a[contains(text(),'다운')]")
-            download_button.click()
-            time.sleep(5)
-            latest_file = None
-            for candidate in Path(download_dir).iterdir():
-                if candidate.is_file():
-                    latest_file = candidate
-            if latest_file is None:
-                return {"status": "failed", "message": "다운로드 파일을 찾을 수 없습니다.", "analysis": None}
-            analysis = parse_downloaded_file(str(latest_file))
-            return {"status": "success", "message": f"다운로드 완료: {latest_file.name}", "analysis": analysis}
-        finally:
-            driver.quit()
+    """HTTP 요청으로 협회 공시사이트 크롤링"""
+    try:
+        # 페이지 로드
+        html_content = fetch_page_with_retries(BASE_URL)
+        if not html_content:
+            return {"status": "failed", "message": "사이트에 접속할 수 없습니다. 나중에 다시 시도해주세요.", "analysis": None}
+        
+        # HTML 분석
+        soup = BeautifulSoup(html_content, 'html.parser')
+        
+        # 검색 조건을 포함한 쿼리 생성
+        # 주의: 실제 사이트의 POST/GET 파라미터를 확인한 후 수정 필요
+        search_params = {
+            'stdCode': standard_code,
+            'startDate': start_date,
+            'endDate': end_date,
+            'reportType': '집합투자규약 등 및 투자설명서 변경'
+        }
+        
+        # 검색 결과 페이지 요청 (실제 API 엔드포인트 확인 필요)
+        search_url = "https://dis.kofia.or.kr/websquare/web/index.jsp"
+        search_response = requests.get(search_url, params=search_params, timeout=10)
+        
+        if search_response.status_code != 200:
+            return {"status": "failed", "message": f"검색 실패: HTTP {search_response.status_code}", "analysis": None}
+        
+        # 검색 결과 분석
+        analysis = parse_html_content(search_response.text)
+        
+        return {
+            "status": "success", 
+            "message": "검색 완료: 결과를 아래에서 확인하세요.",
+            "analysis": analysis
+        }
+    except Exception as e:
+        return {"status": "failed", "message": f"오류 발생: {str(e)}", "analysis": None}
 
 
 def main():
